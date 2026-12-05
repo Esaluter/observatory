@@ -3,8 +3,10 @@ import {
   existsSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   rmSync,
 } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -51,6 +53,29 @@ function requireBuild() {
   if (existsSync(join(distDir, '.git'))) {
     throw new Error('Refusing to publish: dist must not contain a .git directory.');
   }
+
+  const manifestPath = join('data', 'manifest.json');
+  const sourceManifest = readFileSync(join(projectRoot, 'public', manifestPath));
+  const builtManifest = readFileSync(join(distDir, manifestPath));
+  const { releaseId, records, checksums } = JSON.parse(sourceManifest);
+  if (!sourceManifest.equals(builtManifest)) {
+    throw new Error(`dist is stale (expected release ${releaseId}). Run npm run build first.`);
+  }
+  if (!/^[a-f0-9]{24}$/u.test(releaseId) || !checksums || !Object.keys(checksums).length) {
+    throw new Error('Invalid release manifest.');
+  }
+  for (const [file, expected] of Object.entries(checksums)) {
+    const parts = file.split('/');
+    if (parts[0] !== 'releases' || parts[1] !== releaseId ||
+        parts.some(part => !part || part === '.' || part === '..' || /[\\:]/u.test(part))) {
+      throw new Error(`Invalid release path: ${file}`);
+    }
+    const actual = createHash('sha256').update(readFileSync(join(distDir, 'data', ...parts))).digest('hex');
+    if (actual !== expected) {
+      throw new Error(`Build checksum mismatch: ${file}`);
+    }
+  }
+  console.log(`Verified release ${releaseId}: ${records} records.`);
 }
 
 function readIdentity() {
@@ -92,7 +117,8 @@ function main() {
       'HEAD',
       `refs/heads/${branch}`,
     ]);
-    runGit(temporaryRepository, ['add', '-A']);
+    // Preserve the exact release bytes covered by the manifest checksums.
+    runGit(temporaryRepository, ['-c', 'core.autocrlf=false', 'add', '-A']);
 
     const tree = runGit(temporaryRepository, ['write-tree']).stdout;
     const files = runGit(temporaryRepository, ['ls-files']).stdout
@@ -122,7 +148,6 @@ function main() {
     let parent = '';
 
     if (remoteHead) {
-      parent = remoteHead.split(/\s+/u)[0];
       runGit(temporaryRepository, [
         'fetch',
         '--quiet',
@@ -130,6 +155,7 @@ function main() {
         'origin',
         `refs/heads/${branch}`,
       ]);
+      parent = runGit(temporaryRepository, ['rev-parse', 'FETCH_HEAD']).stdout;
 
       const remoteTree = runGit(temporaryRepository, [
         'rev-parse',

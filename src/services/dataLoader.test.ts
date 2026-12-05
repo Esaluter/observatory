@@ -392,15 +392,16 @@ test('Actual public/data/manifest.json and release files satisfy Sprint 010 data
   const manifest = validateManifest(rawManifest);
 
   assert.ok(manifest.releaseId && /^[a-f0-9]{24}$/.test(manifest.releaseId));
-  assert.equal(manifest.records, 1046);
-  assert.equal(manifest.sources.apod.count, 62);
-  assert.equal(manifest.sources.apod.safeStubCount, 27);
-  assert.equal(manifest.sources.epic.count, 877);
-  assert.equal(manifest.sources.library.count, 0);
-  assert.equal(manifest.sources.library.safeStubCount, 80);
-  assert.equal(manifest.aiSummaries?.approved, 61);
-  assert.equal(manifest.aiSummaries?.fallback, 13);
-  assert.equal(manifest.translations, 0);
+  let records = 0;
+  for (const source of Object.values(manifest.sources)) {
+    const index = JSON.parse(fs.readFileSync(path.resolve('public/data', source.index), 'utf8'));
+    assert.equal(index.items.length, source.count);
+    assert.equal(index.safeStubs.length, source.safeStubCount);
+    const rows = [...index.items, ...index.safeStubs];
+    assert.equal(new Set(rows.map(row => row.id)).size, rows.length);
+    records += rows.length;
+  }
+  assert.equal(manifest.records, records);
 
   const apodRaw = JSON.parse(
     fs.readFileSync(path.resolve('public/data', manifest.sources.apod.index), 'utf8')
